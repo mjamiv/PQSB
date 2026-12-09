@@ -1291,11 +1291,44 @@ class WalletTests(unittest.TestCase):
         self.assertEqual(t.outputs[1][0], 100_000 - 40_000 - 2 * app.spend_vbytes('segwit', '64', [self.addr(1)], True))
 
     def test_a_funding_cut_short_between_the_spend_and_the_change_vault_is_finished_at_the_next_look(self):
-        steps, parent, child = self.change_spend()
-        for name in ('funding', 'outpoint'): (Path(child) / app.FILES[name]).unlink()     # as if stopped before settle_change
-        self.assertTrue(app.change_of(child))                                           # waiting, and the spend pays it
-        app.STATE.update(folder=child); app.state()
-        self.assertEqual((Path(child) / app.FILES['funding']).read_text().strip(), (self.a / app.FILES['spend']).read_text().strip())
+        _, parent, child = self.change_spend()
+        funding = Path(child) / app.FILES['funding']
+        outpoint = Path(child) / app.FILES['outpoint']
+        original_funding, original_outpoint = funding.read_bytes(), outpoint.read_bytes()
+        for has_funding in (False, True):
+            with self.subTest(has_funding=has_funding):
+                outpoint.unlink()
+                if not has_funding: funding.unlink()
+                self.assertEqual(app.change_of(child), parent)
+                self.assertFalse(app.change_info(parent)['funded'])
+                app.STATE.update(folder=child)
+                app.state()
+                self.assertEqual(funding.read_bytes(), original_funding)
+                self.assertEqual(outpoint.read_bytes(), original_outpoint)
+                self.assertTrue(app.change_info(parent)['funded'])
+
+    def test_the_wizard_resumes_change_with_only_its_funding_file(self):
+        _, _, child = self.change_spend()
+        outpoint = Path(child) / app.FILES['outpoint']
+        original = outpoint.read_bytes()
+        outpoint.unlink()
+        with patch.object(wizard, 'A', app), patch.object(wizard, 'say'), patch.object(wizard, 'offer_node'), \
+             patch.object(wizard, 'spend') as spend:
+            wizard.wizard(child, network='regtest')
+            spend.assert_called_once()
+        self.assertEqual(outpoint.read_bytes(), original)
+
+    def test_settling_change_does_not_overwrite_another_funding(self):
+        _, _, child = self.change_spend()
+        outpoint = Path(child) / app.FILES['outpoint']
+        outpoint.unlink()
+        other = self.funding(Path(child), app.vault_checked(child)['spk'], 50_000, txid='33')
+        self.assertFalse(app.change_info()['funded'])
+        app.STATE.update(folder=child)
+        state = app.state()
+        self.assertEqual(state['funding'], other.serialize().hex())
+        self.assertEqual((state['outpoint'], state['address']), ('', ''))
+        self.assertFalse(outpoint.exists())
 
     def test_a_vault_that_waits_for_change_takes_no_payment_and_is_not_opened_at_the_start(self):
         from qsb2 import tx as txm

@@ -206,9 +206,9 @@ def payment(key, addr_name, to=None):
 
 def fund(mode):
     say('\n6. Fund PQSB vault')
+    A.awaits_change()                               # made for another vault's change: it takes no payment
     if read('funding'):
         say(f'  {A.path("funding")} is there already: going on with it.'); return
-    A.awaits_change()                               # made for another vault's change: it takes no payment
     level = A.STATE['level']
     if mode == 'segwit':
         addr, vb = A.vault_address(), A.spend_vbytes(mode, level)
@@ -518,6 +518,7 @@ def wizard(folder=None, network=None):
         problem = A.vault_problem(folder)
         if problem: raise ValueError(f'{folder}: {problem}')
         A.STATE.update(folder=folder, mode=mode, level=level, network=stored_net)
+        A.settle()
         say(f'\n{A.STATE["folder"]}: {NAMES[mode]} at level {level}, on {NET[A.STATE["network"]]}.')
         if A.lock_kind(folder) in ('pins', 'plain'):
             say(f'  This vault holds SegWit PQSB\'s {A.LOCK_WORDS[A.lock_kind(folder)][4:]}. It is funded and spent as before, and the')

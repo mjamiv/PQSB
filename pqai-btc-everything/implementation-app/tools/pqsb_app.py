@@ -1261,7 +1261,8 @@ def change_of(folder=None):
     takes no other payment, since a vault takes one."""
     folder = folder or STATE['folder']
     parent = _beside(folder, read_text_in('change_of', folder))
-    if not parent or read_text_in('funding', folder) or not os.path.exists(path('lock', parent)): return None
+    if not parent or not os.path.exists(path('lock', parent)): return None
+    if read_text_in('funding', folder) and read_text_in('outpoint', folder): return None
     raw = vault_spend(parent)
     if not raw: return parent
     got = vault_checked(folder)
@@ -1298,13 +1299,18 @@ def settle_change(parent):
     funding, kept there as FUND.hex with its output in FUND.outpoint.txt, as a payment to it would be. Written once."""
     child = _beside(parent, read_text_in('change', parent))
     raw = vault_spend(parent)
-    if not child or not raw or read_text_in('funding', child) or change_of(child) != os.path.normpath(parent): return
+    if not child or not raw or change_of(child) != os.path.normpath(parent): return
     got = vault_checked(child)
     if not got or got['fault'] or not got['spk']: return
+    funding = read_text_in('funding', child)
+    if funding and bytes.fromhex(funding) != bytes.fromhex(raw): return
     t = txm.parse_tx(bytes.fromhex(raw))
     outs = [(i, v) for i, (v, s) in enumerate(t.outputs) if s == got['spk']]
     if len(outs) != 1: return
-    write_file('funding', raw, folder=child); write_file('outpoint', f'{t.txid()}:{outs[0][0]} {outs[0][1]}', folder=child)
+    if not funding:
+        wallet_cli._atomic_private_write(path('funding', child), raw + '\n')
+    vout, sats = outs[0]
+    wallet_cli._atomic_private_write(path('outpoint', child), f'{t.txid()}:{vout} {sats}\n')
 
 
 def change_info(folder=None):
@@ -1314,9 +1320,11 @@ def change_info(folder=None):
     if not child or not raw: return None
     got = vault_checked(child)
     if not got or got['fault'] or not got['spk']: return None
-    sats = next((v for v, s in txm.parse_tx(bytes.fromhex(raw)).outputs if s == got['spk']), None)
-    if sats is None: return None
-    return dict(name=os.path.relpath(child, STATE['home']), sats=sats, funded=bool(read_text_in('funding', child)))
+    t = txm.parse_tx(bytes.fromhex(raw))
+    payment = next(((i, v) for i, (v, s) in enumerate(t.outputs) if s == got['spk']), None)
+    if payment is None: return None
+    vout, sats = payment
+    return dict(name=os.path.relpath(child, STATE['home']), sats=sats, funded=got['coin'] == (t.txid(), vout, sats))
 
 
 def recipients(b):
@@ -1413,6 +1421,7 @@ UNMINED = ('This vault\'s funding is not known to be mined: the check in step 2 
 def api_spend(b):
     if not os.path.exists(path('lock')): raise ValueError('set up the secrets first')
     not_spent()                                       # the command refuses a second spend too: here, before anything runs
+    awaits_change()
     if not read_text('funding'): raise ValueError('the funding transaction comes first (step 2)')
     r = rate(b.get('fee_rate'), 'fee')
     if STATE['mode'] == 'segwit' and r < 1: raise FieldError('fee_rate', RELAY_FLOOR)
